@@ -115,6 +115,7 @@
 #include "ardour/selection.h"
 #include "ardour/session.h"
 #include "ardour/session_directory.h"
+#include "ardour/session_metadata.h"
 #include "ardour/session_playlists.h"
 #include "ardour/session_route.h"
 #include "ardour/smf_source.h"
@@ -180,6 +181,7 @@ PBD::Signal<void()> Session::FeedbackDetected;
 PBD::Signal<void()> Session::SuccessfulGraphSort;
 PBD::Signal<void(std::string,std::string)> Session::VersionMismatch;
 PBD::Signal<void()> Session::AfterConnect;
+PBD::Signal<void()> Session::RouteTemplatesChanged;
 
 const samplecnt_t Session::bounce_chunk_size = 8192;
 static void clean_up_session_event (SessionEvent* ev) { delete ev; }
@@ -405,6 +407,8 @@ Session::Session (AudioEngine &eng,
 	if (_is_new) {
 
 		Stateful::loading_state_version = CURRENT_SESSION_FILE_VERSION;
+
+		SessionMetadata::Metadata()->clear ();
 
 		if (create (mix_template, bus_profile, unnamed)) {
 			destroy ();

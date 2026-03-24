@@ -1292,7 +1292,7 @@ Session::import_route_state (const string& path, std::map<PBD::ID, PBD::ID> cons
 	 */
 	XMLTree tree;
 	if (!tree.read (path)) {
-		error << string_compose (_("Could not understand state file \"%1\""),_path) << endmsg;
+		error << string_compose (_("Could not understand state file \"%1\""), path) << endmsg;
 		return -1;
 	}
 	if (tree.root()->name() != X_("RouteState") && tree.root()->name() != X_("Session")) { // XXX
@@ -1355,7 +1355,7 @@ Session::import_route_state (const string& path, std::map<PBD::ID, PBD::ID> cons
 		for (auto const rxml : xroutes->children()) {
 
 			if (progress) {
-				progress->set_progress (completed++ / (float)required_tasks);
+				progress->set_progress (completed / (float)required_tasks);
 				if (progress->cancelled ()) {
 					break;
 				}
@@ -1374,6 +1374,13 @@ Session::import_route_state (const string& path, std::map<PBD::ID, PBD::ID> cons
 					continue;
 				}
 
+				if (progress) {
+					progress->set_progress (completed++ / (float)required_tasks);
+					if (progress->cancelled ()) {
+						break;
+					}
+				}
+
 				XMLNode* pnode = rxml->child (PresentationInfo::state_node_name.c_str ());
 				PresentationInfo pi (PresentationInfo::Flag (0));
 				pi.set_state (*pnode, version);
@@ -1387,9 +1394,10 @@ Session::import_route_state (const string& path, std::map<PBD::ID, PBD::ID> cons
 				static const int special_pi = PresentationInfo::Mixbus | PresentationInfo::VBMAny;
 #endif
 
-				/* special case, new track from special routes */
+				/* special case, new bus from special routes */
 				if (!r && 0 != (pi.flags () & special_pi)) {
-					auto rl = new_audio_track (1, 2, 0, 1, "", PresentationInfo::max_order, Normal, true, false);
+					auto rl = new_audio_route (2, 2, 0, 1, "", PresentationInfo::AudioBus, PresentationInfo::max_order);
+
 					assert (rl.size () < 2);
 					if (rl.size () > 0) {
 						r = rl.front ();
@@ -4511,12 +4519,16 @@ Session::restore_history (string snapshot_name)
 
 			/* new since 9.3 timestamp */
 			if (t->get_property ("timestamp", timestamp)) {
+#if 0 // glibmm >= 2.62
 				dt = Glib::DateTime::create_from_iso8601 (timestamp);
+#else
+				dt = Glib::DateTime (g_date_time_new_from_iso8601 (timestamp.c_str(), NULL));
+#endif
 			} else if (t->get_property ("tv-sec", tv_sec) && t->get_property ("tv-usec", tv_usec)) {
 #if 0 // glibmm >= 2.80
 				dt.create_from_utc_usec (tv_sec * 1e6 + tv_usec);
 #else
-				dt = Glib::DateTime::create_now_utc (tv_sec);
+				dt = Glib::DateTime::create_now_local (tv_sec);
 				dt.add_seconds (tv_usec / 1e6);
 #endif
 			} else {

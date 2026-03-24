@@ -20,6 +20,14 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
  */
 
+#if defined(COMPILER_MSVC) && defined(WAF_BUILD)
+/* Both defines are needed to avoid errors, regardless of WIN32_LEAN_AND_MEAN. */
+#define NOMINMAX
+#define LIBARDOUR_DLL_EXPORTS
+
+#include <winsock2.h>
+#endif
+
 #include <glibmm.h>
 
 #include "pbd/cpus.h"
@@ -49,6 +57,7 @@
 #include "ardour/buffer_set.h"
 #include "ardour/bundle.h"
 #include "ardour/chan_mapping.h"
+#include "ardour/control_protocol_manager.h"
 #include "ardour/convolver.h"
 #include "ardour/dB.h"
 #include "ardour/delayline.h"
@@ -275,6 +284,8 @@ CLASSKEYS(ARDOUR::AudioEngine);
 CLASSKEYS(ARDOUR::BufferSet);
 CLASSKEYS(ARDOUR::ChanCount);
 CLASSKEYS(ARDOUR::ChanMapping);
+CLASSKEYS(ARDOUR::ControlProtocolInfo);
+CLASSKEYS(ARDOUR::ControlProtocolManager);
 CLASSKEYS(ARDOUR::CoreSelection);
 CLASSKEYS(ARDOUR::DSP::DspShm);
 CLASSKEYS(ARDOUR::DataType);
@@ -322,6 +333,7 @@ CLASSKEYS(Evoral::ControlEvent);
 
 CLASSKEYS(std::list<Evoral::ControlEvent*>);
 CLASSKEYS(std::list<ARDOUR::TimelineRange>);
+CLASSKEYS(std::list<ARDOUR::ControlProtocolInfo>);
 
 CLASSKEYS(std::vector<Evoral::Parameter>);
 CLASSKEYS(std::vector<ARDOUR::Plugin::PresetRecord>);
@@ -983,9 +995,9 @@ LuaBindings::common (lua_State* L)
 
 		.beginClass <Temporal::Range> ("Range")
 		.addConstructor <void (*) (Temporal::timepos_t, Temporal::timepos_t)> ()
-		.addFunction ("start", &Temporal::Range::start)
+		.addFunction ("start", static_cast<timepos_t (Temporal::Range::*)() const>(&Temporal::Range::start))
 		/* "end is a reserved Lua word */
-		.addFunction ("_end", &Temporal::Range::end)
+		.addFunction ("_end", static_cast<timepos_t (Temporal::Range::*)() const>(&Temporal::Range::end))
 		.endClass ()
 
 		.deriveWSPtrClass <Evoral::Sequence<Temporal::Beats>, Evoral::ControlSet> ("Sequence")
@@ -1163,8 +1175,8 @@ LuaBindings::common (lua_State* L)
 		.addConstructor <void (*) (Temporal::timepos_t, Temporal::timepos_t, uint32_t)> ()
 		.addFunction ("length", &TimelineRange::length)
 		.addFunction ("equal", &TimelineRange::equal)
-		.addFunction ("start", &TimelineRange::start)
-		.addFunction ("_end", &TimelineRange::end) // XXX "end" is a lua reserved word
+		.addFunction ("start", static_cast<timepos_t (TimelineRange::*)() const>(&TimelineRange::start))
+		.addFunction ("_end", static_cast<timepos_t (TimelineRange::*)() const>(&TimelineRange::end)) // XXX "end" is a lua reserved word
 		.addData ("id", &TimelineRange::id)
 		.endClass ()
 
@@ -3060,6 +3072,23 @@ LuaBindings::common (lua_State* L)
 		.addFunction ("n_vcas", &VCAManager::n_vcas)
 		.endClass()
 
+
+		.beginClass <ControlProtocolInfo> ("ControlProtocolInfo")
+		.addData ("name", &ControlProtocolInfo::name)
+		.addFunction ("active", &ControlProtocolInfo::active)
+		.endClass()
+
+		.beginConstStdList <ControlProtocolInfo*> ("ControlProtocolInfoList")
+		.endClass ()
+
+		.beginClass <ControlProtocolManager> ("ControlProtocolManager")
+		.addStaticFunction ("manager", &ControlProtocolManager::instance)
+		.addFunction ("control_protocol_infos", &ControlProtocolManager::control_protocol_infos)
+		.addFunction ("activate", &ControlProtocolManager::activate)
+		.addFunction ("deactivate", &ControlProtocolManager::deactivate)
+		.endClass()
+
+
 		.deriveClass <RCConfiguration, PBD::Configuration> ("RCConfiguration")
 #undef  CONFIG_VARIABLE
 #undef  CONFIG_VARIABLE_SPECIAL
@@ -3574,6 +3603,7 @@ LuaBindings::non_rt (lua_State* L)
 		.addFunction ("new_midi_track", &Session::new_midi_track)
 		.addFunction ("new_midi_route", &Session::new_midi_route)
 		.addFunction ("new_route_group", &Session::new_route_group)
+		.addFunction ("add_route_group", &Session::add_route_group)
 		.addFunction ("add_master_bus", &Session::add_master_bus)
 		.endClass ()
 

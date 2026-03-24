@@ -127,6 +127,7 @@ ARDOUR_UI::set_session (Session *s)
 
 	update_path_label ();
 	update_sample_rate ();
+	session_latency_updated (true);
 
 	if (!_session) {
 		/* Session option editor cannot exist across change-of-session */
@@ -287,9 +288,9 @@ ARDOUR_UI::unload_session (bool hide_stuff, bool force_unload)
 	{
 		// tear down session specific CPI (owned by rc_config_editor which can remain)
 		ControlProtocolManager& m = ControlProtocolManager::instance ();
-		for (std::list<ControlProtocolInfo*>::iterator i = m.control_protocol_info.begin(); i != m.control_protocol_info.end(); ++i) {
-			if (*i && (*i)->protocol && (*i)->protocol->has_editor ()) {
-				(*i)->protocol->tear_down_gui ();
+		for (auto const& i : m.control_protocol_infos ()) {
+			if (i && i->protocol && i->protocol->has_editor ()) {
+				i->protocol->tear_down_gui ();
 			}
 		}
 	}

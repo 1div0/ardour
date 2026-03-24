@@ -1065,6 +1065,10 @@ Route::add_processors (const ProcessorList& others, std::shared_ptr<Processor> b
 	ProcessorList::iterator loc;
 	std::shared_ptr <PluginInsert> fanout;
 
+	if (_disk_writer && _disk_writer->record_enabled () && _session.actively_recording()) {
+		return -1;
+	}
+
 	if (_pending_process_reorder.load () || _pending_listen_change.load ()) {
 		/* we need to flush any pending re-order changes */
 		PBD::Mutex::Lock lx (AudioEngine::instance()->process_lock ());
@@ -1487,6 +1491,10 @@ Route::is_internal_processor (std::shared_ptr<Processor> p) const
 int
 Route::remove_processor (std::shared_ptr<Processor> processor, ProcessorStreams* err, bool need_process_lock)
 {
+	if (need_process_lock && _disk_writer && _disk_writer->record_enabled () && _session.actively_recording ()) {
+		return -1;
+	}
+
 	// TODO once the export point can be configured properly, do something smarter here
 	if (processor == _capturing_processor) {
 		PBD::Mutex::Lock lx (AudioEngine::instance()->process_lock (), PBD::Mutex::NotLock);
@@ -1695,6 +1703,10 @@ int
 Route::remove_processors (const ProcessorList& to_be_deleted, ProcessorStreams* err)
 {
 	ProcessorList deleted;
+
+	if (_disk_writer && _disk_writer->record_enabled () && _session.actively_recording ()) {
+		return -1;
+	}
 
 	if (!_session.engine().running()) {
 		return 1;
@@ -3352,7 +3364,18 @@ Route::import_state (const XMLNode& node, bool use_pbd_ids, bool processor_only)
 			} else if (control_name == _phase_control->name()) {
 				std::string str;
 				if (child->get_property (X_("phase-invert"), str)) {
-					_phase_control->set_phase_invert (boost::dynamic_bitset<> (str));
+					boost::dynamic_bitset<> bs (str);
+					/* polarity processor is only reconfigured later */
+					if (_phase_control->size () > bs.size ()) {
+						bs.resize (_phase_control->size ());
+					}
+					_phase_control->set_phase_invert (bs);
+				}
+			} else if (_monitoring_control && control_name == _monitoring_control->name()) {
+				/* Note: we cannot use MonitorChoice, because `REGISTER_BITS (_MonitorChoice);`
+				 * always has 'MonitorCue' (3) set when the value is not 0. Use Slavable's value: */
+				if (child->get_property (X_("value"), value)) {
+					_session.set_control (_monitoring_control, value, Controllable::NoGroup);
 				}
 			}
 		} else if (child->name() == MuteMaster::xml_node_name) {
@@ -4760,16 +4783,39 @@ Route::update_signal_latency (bool apply_to_delayline, bool* delayline_update_ne
 
 	PBD::RWLock::ReaderLock lm (_processor_lock);
 
+	/* update send delays first, so that send->effective_latency() below is calculated correctly */
+	if (apply_to_delayline) {
+		for (auto & proc : _processors) {
+			if (std::shared_ptr<Send> snd = std::dynamic_pointer_cast<Send> (proc)) {
+				if (snd->output ()) {
+					const samplecnt_t snd_lat = snd->output ()->connected_latency (true);
+					DEBUG_TRACE (DEBUG::LatencyRoute, string_compose ("%1/%2: set delay-out = %3 (was %4)\n", _name, snd->output ()->name(), snd_lat, snd->get_delay_out()));
+					snd->set_delay_out (snd_lat);
+				}
+			}
+		}
+	}
+
 	samplecnt_t l_in  = 0;
 	samplecnt_t l_out = 0;
 	for (ProcessorList::reverse_iterator i = _processors.rbegin(); i != _processors.rend(); ++i) {
 		if (std::shared_ptr<LatentSend> snd = std::dynamic_pointer_cast<LatentSend> (*i)) {
-			snd->set_delay_in (l_out + _output_latency);
+			if (apply_to_delayline) {
+				DEBUG_TRACE (DEBUG::LatencyRoute, string_compose ("%1/%2: set-delay-in = %3 + %4 (was %5)\n", _name, (*i)->name(), l_out, _output_latency, snd->get_delay_in()));
+				snd->set_delay_in (l_out + _output_latency);
+			} else if (delayline_update_needed && snd->get_delay_in () != l_out + _output_latency) {
+				*delayline_update_needed = true;
+			}
 		}
 
 		if (std::shared_ptr<PluginInsert> pi = std::dynamic_pointer_cast<PluginInsert> (*i)) {
 			if (std::shared_ptr<IO> pio = pi->sidechain_input ()) {
 				samplecnt_t lat = l_out + _output_latency;
+				/* Sidechain is really an input (sink),
+				 * but we set playback latency since what matters is how
+				 * long it will take for the data to arrive at the output
+				 * along with the main (input) data to the plugin.
+				 */
 				pio->set_private_port_latencies (lat, true);
 				pio->set_public_port_latencies (lat, true);
 			}
@@ -4785,7 +4831,6 @@ Route::update_signal_latency (bool apply_to_delayline, bool* delayline_update_ne
 	_signal_latency = l_out;
 
 	for (auto & proc : _processors) {
-
 		/* set sidechain, send and insert port latencies */
 		if (std::shared_ptr<PortInsert> pi = std::dynamic_pointer_cast<PortInsert> (proc)) {
 			if (pi->input ()) {
@@ -4803,10 +4848,10 @@ Route::update_signal_latency (bool apply_to_delayline, bool* delayline_update_ne
 				snd->output ()->set_private_port_latencies (capt_lat_in + l_in, false);
 				/* take send-target's playback latency into account */
 				const samplecnt_t snd_lat = snd->output ()->connected_latency (true);
-				if (apply_to_delayline) {
-					/* DelayLine::set_delay requires process-lock */
-					snd->set_delay_out (snd_lat);
-				} else if (delayline_update_needed && snd->get_delay_out () != snd_lat) {
+				if (!apply_to_delayline && delayline_update_needed && snd->get_delay_out () != snd_lat) {
+					/* DelayLine::set_delay requires process-lock, so request update
+					 * snd->set_delay_out (snd_lat); is called above
+					 */
 					*delayline_update_needed = true;
 				}
 			}
@@ -5002,9 +5047,13 @@ Route::save_as_template (const string& path, const string& name, const string& d
 	tree.set_root (&node);
 
 	/* return zero on success, non-zero otherwise */
-	return !tree.write (path.c_str());
-}
+	int rv = !tree.write (path.c_str());
 
+	if (rv == 0) {
+		Session::RouteTemplatesChanged (); /* EMIT SIGNAL */
+	}
+	return rv;
+}
 
 bool
 Route::set_name (const string& str)
