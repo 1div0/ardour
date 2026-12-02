@@ -31,6 +31,7 @@
 #include "control_protocol/types.h"
 
 #include "ardour/session_handle.h"
+#include "ardour/types.h"
 
 namespace ARDOUR
 {
@@ -49,6 +50,7 @@ public:
 	bool                       requested;
 	bool                       automatic;
 	XMLNode*                   state;
+	std::string                config;
 
 	ControlProtocolInfo ()
 		: descriptor (0)
@@ -83,7 +85,7 @@ public:
 		return _control_protocol_info;
 	}
 
-	int activate (ControlProtocolInfo&);
+	int activate (ControlProtocolInfo&, std::string const & config);
 	int deactivate (ControlProtocolInfo&);
 
 	static const std::string state_node_name;
@@ -96,6 +98,10 @@ public:
 	void                                                            stripable_selection_changed (ARDOUR::StripableNotificationListPtr);
 	static PBD::Signal<void (ARDOUR::StripableNotificationListPtr)> StripableSelectionChanged;
 
+	void do_surface_callback (bool once_only, ARDOUR::SurfaceCallbackType type, void* arg = nullptr);
+	PBD::Signal<void()> SupportedSurfaceCallbackChange;
+	std::vector<ARDOUR::SurfaceCallbackType> supported_surface_callbacks () const;
+
 private:
 	ControlProtocolManager ();
 	static ControlProtocolManager* _instance;
@@ -103,13 +109,14 @@ private:
 	mutable PBD::RWLock             _protocols_lock;
 	std::list<ControlProtocol*>     _control_protocols;
 	std::list<ControlProtocolInfo*> _control_protocol_info;
+	std::vector<uint32_t>           _supported_surface_callbacks;
 
 	void session_going_away ();
 
 	int                        control_protocol_discover (std::string path);
 	ControlProtocolDescriptor* get_descriptor (std::string path);
 	ControlProtocolInfo*       cpi_by_name (std::string);
-	ControlProtocol*           instantiate (ControlProtocolInfo&);
+	ControlProtocol*           instantiate (ControlProtocolInfo&, std::string const & config);
 	int                        teardown (ControlProtocolInfo&, bool lock_required);
 };
 

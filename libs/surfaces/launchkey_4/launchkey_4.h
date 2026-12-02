@@ -26,10 +26,6 @@
 #include <set>
 #include <vector>
 
-#ifdef COMPILER_MSVC
-#define _WINSOCKAPI_
-#endif
-
 #include <libusb.h>
 
 #define ABSTRACT_UI_EXPORTS
@@ -37,7 +33,6 @@
 
 #include "midi++/types.h"
 
-#include "ardour/mode.h"
 #include "ardour/types.h"
 
 #include "control_protocol/control_protocol.h"

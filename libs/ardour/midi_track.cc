@@ -137,10 +137,16 @@ MidiTrack::set_chase_notes (bool yn)
 	if (_chase_notes != yn) {
 		_chase_notes = yn;
 		if (!yn && _disk_reader) {
-			_disk_reader->clear_midi_chase ();
+			clear_midi_chase ();
 		}
 		_session.set_dirty();
 	}
+}
+
+void
+MidiTrack::clear_midi_chase ()
+{
+	_disk_reader->clear_midi_chase ();
 }
 
 void
@@ -445,10 +451,12 @@ MidiTrack::non_realtime_locate (samplepos_t spos)
 
 	Track::non_realtime_locate (spos);
 
+	/* always clear this state on every locate */
+	clear_midi_chase ();
+
 	std::shared_ptr<MidiPlaylist> playlist = _disk_writer->midi_playlist();
 
 	if (!playlist) {
-		_disk_reader->clear_midi_chase ();
 		return;
 	}
 
@@ -456,17 +464,16 @@ MidiTrack::non_realtime_locate (samplepos_t spos)
 	std::shared_ptr<MidiRegion> region = std::dynamic_pointer_cast<MidiRegion> (playlist->top_unmuted_region_at (pos));
 
 	if (!region) {
-		_disk_reader->clear_midi_chase ();
 		return;
 	}
 
 	/* the source may be missing, but the control still referenced in the GUI */
 	if (!region->midi_source() || !region->model()) {
-		_disk_reader->clear_midi_chase ();
 		return;
 	}
 
 	if (_chase_notes && Config->get_midi_chase()) {
+		/* Get the locate tracker up to date for this position */
 		_disk_reader->midi_chase (spos);
 	}
 
@@ -478,23 +485,34 @@ MidiTrack::non_realtime_locate (samplepos_t spos)
 	/* Update track controllers based on its "automation". */
 	const timepos_t pos_beats = timepos_t (region->source_position().distance (pos).beats ()); /* relative to source start */
 
-	for (Controls::const_iterator c = _controls.begin(); c != _controls.end(); ++c) {
+	for (auto const & [parameter,control] : _controls) {
 
-		std::shared_ptr<AutomationControl> ac = std::dynamic_pointer_cast<AutomationControl> (c->second);
+		std::shared_ptr<MidiTrack::MidiControl> midi_control (std::dynamic_pointer_cast<MidiTrack::MidiControl>(control));
+		std::shared_ptr<AutomationControl> ac = std::dynamic_pointer_cast<AutomationControl> (control);
 
-		if (!ac->automation_playback()) {
+		/* MidiTrack::MidiControl has no automation list, which will
+		 * make AutomationControl::automation_playback() always return
+		 * false. In fact, this sort of AutomationControl is always
+		 * active because it represented MIDI data present in the
+		 * track/regions/sources.
+		 *
+		 * So, if this a MidiTrack::MidiControl or it isn't and it
+		 * isn't set for automation playback, we can ignore
+		 * it. Otherwise, proceed.
+		 */
+
+		if (!midi_control && !ac->automation_playback()) {
 			continue;
 		}
 
-		std::shared_ptr<MidiTrack::MidiControl> tcontrol;
-		std::shared_ptr<Evoral::Control>        rcontrol;
+		std::shared_ptr<Evoral::Control> rcontrol;
 
-		if ((tcontrol = std::dynamic_pointer_cast<MidiTrack::MidiControl>(c->second)) &&
-
-		    (rcontrol = region->control(tcontrol->parameter()))) {
-
+		if (midi_control && (rcontrol = region->control (midi_control->parameter()))) {
 			if (rcontrol->list()->size() > 0) {
-				tcontrol->set_value(rcontrol->list()->eval(pos_beats), Controllable::NoGroup);
+				/* this both sets the AutomationControl value
+				 * and* sends a MIDI message.
+				 */
+				midi_control->set_value (rcontrol->list()->eval (pos_beats), Controllable::NoGroup);
 			}
 		}
 	}
@@ -666,8 +684,15 @@ MidiTrack::set_note_mode (NoteMode m)
 std::string
 MidiTrack::describe_parameter (Evoral::Parameter param)
 {
-	const std::string str(instrument_info().get_controller_name(param));
-	return str.empty() ? Automatable::describe_parameter(param) : str;
+	const std::string str(instrument_info().get_controller_name (param, false));
+	return str.empty() ? Automatable::describe_parameter (param) : str;
+}
+
+std::string
+MidiTrack::get_parameter_name (Evoral::Parameter param)
+{
+	const std::string str(instrument_info().get_controller_name (param, true));
+	return str.empty() ? Automatable::get_parameter_name (param) : str;
 }
 
 void
@@ -907,6 +932,7 @@ MidiTrack::map_input_active (bool yn)
 		if (yn != mp->input_active()) {
 			mp->set_input_active (yn);
 		}
+		mp->set_scale_provider (this);
 	}
 }
 
@@ -999,7 +1025,22 @@ MidiTrack::realtime_handle_transport_stopped ()
 {
 	Route::realtime_handle_transport_stopped ();
 	_disk_reader->resolve_tracker (_immediate_events, 0);
-	_disk_reader->resolve_tracker (_user_immediate_events, 0);
+
+	for (uint8_t channel = 0; channel <= 0xF; channel++) {
+
+		uint8_t ev[3] = { ((uint8_t) (MIDI_CMD_CONTROL | channel)), MIDI_CTL_SUSTAIN, 0 };
+
+		/* we need to send all notes off AND turn the
+		 * sustain/damper pedal off to handle synths
+		 * that prioritize sustain over AllNotesOff
+		 */
+
+		_immediate_events.write (0, Evoral::MIDI_EVENT, 3, ev);
+
+		ev[1] = MIDI_CTL_ALL_NOTES_OFF;
+
+		_immediate_events.write (0, Evoral::MIDI_EVENT, 3, ev);
+	}
 }
 
 void
